@@ -50,7 +50,11 @@ def _need_creds(path):
 
 def token2():
     _need_creds(CREDS2)
-    return json.load(open(CREDS2))["api_key"]
+    creds = json.load(open(CREDS2))
+    key = creds.get("api_key") or creds.get("urn_key")
+    if not key:
+        sys.exit("missing api_key/urn_key in creds2.json")
+    return key
 
 def _curl_api_once(path, body, method):
     """curl 经环境代理调 API（urllib 在本机被截断响应，curl 可靠）。
