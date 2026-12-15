@@ -14,6 +14,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Check Python syntax
+        run: |
+          python - <<'PY'
+          import ast
+          from pathlib import Path
+          for path in sorted(Path("scripts").glob("*.py")):
+              ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+              print(f"syntax ok: {path}")
+          PY
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
@@ -24,4 +36,4 @@ jobs:
         with:
           context: relay-entry
           push: true
-          tags: ghcr.io/jonnyhlkw/relay-entry:latest
+          tags: ghcr.io/wzyzz5666666/relay-entry:latest
