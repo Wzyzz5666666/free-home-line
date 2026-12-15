@@ -12,6 +12,7 @@
 2026-12-08 多国扩展后更新（JP/TR 绑定成功才放对应节点）。"""
 import json
 import os
+import sys
 
 import yaml
 
