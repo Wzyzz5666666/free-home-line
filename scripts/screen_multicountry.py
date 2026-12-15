@@ -131,7 +131,11 @@ ACCOUNTS = {
 # ---------------- API（按账号 token） ----------------
 def acct_token(acct):
     _need_creds(acct["creds"])
-    return json.load(open(acct["creds"]))["api_key"]
+    creds = json.load(open(acct["creds"]))
+    key = creds.get("api_key") or creds.get("urn_key")
+    if not key:
+        sys.exit(f"missing api_key/urn_key in {os.path.basename(acct['creds'])}")
+    return key
 
 def _curl_api_once(acct, path, body, method):
     """curl 调 API（urllib 在本机偶发截断响应，curl 可靠）。
