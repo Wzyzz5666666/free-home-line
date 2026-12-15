@@ -14,6 +14,7 @@ import json, os, re, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import screen
 
+HERE = os.path.dirname(os.path.abspath(__file__))
 FILES = os.path.join(HERE, "out")
 os.makedirs(FILES, exist_ok=True)
 OUT = os.path.join(os.path.dirname(screen.RESULTS), "ippure-results.json")
