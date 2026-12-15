@@ -934,7 +934,7 @@ def write_report(cfg, acct, res, path):
         w = b["winner_summary"]
         L.append(f"结论: 找到达标{cfg['cn']}真家宽，已绑{acct['label']}。")
         L.append(f"- 出口IP: {w['exit_ip']}  城市: {w['city']}（{fmt(w.get('region'))}）  ISP: {w['isp']}")
-        L.append(f"- IP2Location.io is_proxy={fmt((w.get('ip2location') or {}).get('is_proxy'))}  IPPure: {w['ippure_fraud']}（住宅={w['ippure_residential']}）  Scamalytics: {w['scamalytics_fraud']}  Ping0: {w['ping0']}")
+        L.append(f"- IP2Location.io is_proxy={fmt(w.get('ip2location_is_proxy'))}  IPPure: {w['ippure_fraud']}（住宅={w['ippure_residential']}）  Scamalytics: {w['scamalytics_fraud']}  Ping0: {w['ping0']}")
         L.append(f"- 稳定性: 绑定时 3/3 + 10 分钟后 3/3 同 IP 通过")
         L.append(f"- 25MB 测速: {fmt(w['download_mbps'])} Mbps via={fmt(w.get('speed_via'))}  延迟 {fmt(w['latency_ms'])}ms  HTTPS: {w['https']}")
         L.append(f"- 配置文件: {b['configs'].get('yaml')} / {b['configs'].get('shadowrocket')}（YAML 校验 {b['configs'].get('yaml_checks')}）  代理数: {b['proxy_count']}")
