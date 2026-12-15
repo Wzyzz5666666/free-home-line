@@ -279,8 +279,29 @@ def isp_whitelisted(info, cfg):
     hay = " ".join(str(info.get(k, "")) for k in ("isp", "org", "as")).lower()
     return any(k in hay for k in cfg["isp_kw"])
 
+def ip2location_curl(ip):
+    """Keyless IP2Location.io lookup (1,000 requests/day); fail closed."""
+    try:
+        out = subprocess.run(
+            ["curl", "-sS", "-m", "20", "--get", "--data-urlencode", f"ip={ip}",
+             "--data-urlencode", "format=json", "https://api.ip2location.io/"],
+            capture_output=True, text=True, timeout=25)
+        if out.returncode != 0:
+            return {"ok": False, "error": f"curl_rc_{out.returncode}"}
+        data = json.loads(out.stdout)
+        if data.get("error"):
+            err = data["error"]
+            return {"ok": False, "error": str(err.get("error_message") or err)[:160]}
+        if "is_proxy" not in data:
+            return {"ok": False, "error": "missing_is_proxy"}
+        return {"ok": True, "is_proxy": data.get("is_proxy"),
+                "country_code": data.get("country_code")}
+    except Exception as e:
+        return {"ok": False, "error": f"{type(e).__name__}: {str(e)[:120]}"}
+
 def prefilter(rec, cfg):
     info = rec.get("ip_api") or {}
+    ip2 = rec.get("ip2location") or {}
     ipd = rec.get("ippure") or {}
     if info.get("status") != "success":
         return "reject", ["ip-api 查不到"]
@@ -288,6 +309,12 @@ def prefilter(rec, cfg):
         return "reject", [f"非{cfg['cn']}出口 country={info.get('countryCode')}"]
     if info.get("hosting") or info.get("proxy"):
         return "reject", [f"ip-api hosting={info.get('hosting')} proxy={info.get('proxy')}"]
+    if not ip2.get("ok"):
+        return "reject", [f"IP2Location 查不到: {ip2.get('error')}"]
+    if ip2.get("is_proxy") is not False:
+        return "reject", [f"IP2Location is_proxy={ip2.get('is_proxy')}"]
+    if ip2.get("country_code") and ip2.get("country_code") != cfg["cc"]:
+        return "reject", [f"IP2Location country={ip2.get('country_code')}"]
     hits = dc_hit(info, cfg)
     if hits:
         return "reject", [f"机房关键词 {hits}"]
@@ -359,6 +386,7 @@ def screen_candidate(acct, cfg, pid, source):
         rec["ip_api"] = info
         if info.get("status") == "success" and info.get("countryCode") == cfg["cc"] \
                 and not info.get("hosting") and not info.get("proxy") and not dc_hit(info, cfg):
+            rec["ip2location"] = ip2location_curl(ip)
             rec["ippure"] = R.ippure_via(purl)
         lvl, reasons = prefilter(rec, cfg)
         rec["prefilter"] = lvl
@@ -457,8 +485,9 @@ def bind_candidate(acct, cfg, rec, tag):
         remove_proxy(acct, proxy_id)
         return None, f"round1_unstable:{[x.get('ip') or x.get('error') for x in reads1]}"
     info = R.ip_api_curl(ip1)
+    ip2 = ip2location_curl(ip1)
     ipd = R.ippure_via(purl)
-    probe = {"exit_ip": ip1, "ip_api": info, "ippure": ipd}
+    probe = {"exit_ip": ip1, "ip_api": info, "ip2location": ip2, "ippure": ipd}
     lvl, reasons = prefilter(probe, cfg)
     log(f"  bind[{tag}] {pid[:8]} round1 ip={ip1} isp={info.get('isp')} "
         f"ippure={ipd.get('fraud_score')} res={ipd.get('is_residential')} lvl={lvl}")
@@ -497,7 +526,7 @@ def bind_candidate(acct, cfg, rec, tag):
         return None, f"bind_speed_unmeasured:direct_err={dl_direct.get('error')} tor_err={(dl_tor or {}).get('error')}"
     winner = {"provider_client_id": pid, "proxy_client_id": proxy_id,
               "exit_ip": ip1, "hostname": screen.rdns(ip1), "country": cfg["cc"],
-              "ip_api": info,
+              "ip_api": info, "ip2location": ip2,
               "ippure": {"fraud_score": ipd.get("fraud_score"),
                          "is_residential": ipd.get("is_residential"),
                          "is_broadcast": ipd.get("is_broadcast"),
@@ -541,10 +570,12 @@ def restore_original(acct, orig_winner, res):
             time.sleep(30)
             continue
         info = R.ip_api_curl(ip)
+        ip2 = ip2location_curl(ip)
         ipd = R.ippure_via(purl)
         hc = R.https_check(purl)
         w = dict(orig_winner)
         w.update({"proxy_client_id": proxy_id, "exit_ip": ip, "ip_api": info,
+                  "ip2location": ip2,
                   "ippure": {"fraud_score": ipd.get("fraud_score"),
                              "is_residential": ipd.get("is_residential"),
                              "is_broadcast": ipd.get("is_broadcast"),
@@ -777,6 +808,7 @@ def run_country(cc):
                     "winner_summary": {
                         "exit_ip": w["exit_ip"], "city": info.get("city"),
                         "region": info.get("regionName"), "isp": info.get("isp"),
+                        "ip2location_is_proxy": (w.get("ip2location") or {}).get("is_proxy"),
                         "ippure_fraud": w["ippure"].get("fraud_score"),
                         "ippure_residential": w["ippure"].get("is_residential"),
                         "scamalytics_fraud": (w.get("scamalytics") or {}).get("fraud_score"),
@@ -848,13 +880,15 @@ def run_country(cc):
     res["final_winner"] = {"provider_client_id": w.get("provider_client_id"),
                            "exit_ip": w.get("exit_ip"),
                            "country": (w.get("ip_api") or {}).get("countryCode"),
+                           "ip2location_is_proxy": (w.get("ip2location") or {}).get("is_proxy"),
                            "ippure": (w.get("ippure") or {}).get("fraud_score"),
                            "is_residential": (w.get("ippure") or {}).get("is_residential")}
     if w.get("https_proxy_url"):
         ip, reads, _ = R.egress_stable(w["https_proxy_url"], early_dc_check=False)
         res["final_verify"] = {"egress_ip": ip, "reads": reads,
+                               "ip2location": ip2location_curl(ip) if ip else None,
                                "ippure": R.ippure_via(w["https_proxy_url"]) if ip else None}
-        log("final verify:", ip, res["final_verify"]["ippure"])
+        log("final verify:", ip, res["final_verify"]["ip2location"], res["final_verify"]["ippure"])
     res["finished_at"] = R.now_iso()
     save()
     write_report(cfg, acct, res, REPORT)
@@ -874,9 +908,10 @@ def write_report(cfg, acct, res, path):
     pc = res.get("pool_composition") or {}
     L.append(f"池构成（本轮实测分类）: 机房 {pc.get('datacenter')}、{cfg['cn']}非机房 {pc.get('target_non_dc')}、非{cfg['cn']}出口 {pc.get('non_target')}、连不上/不稳定 {pc.get('unreachable')}、建代理失败 {pc.get('create_fail')}。")
     L.append("")
-    L.append("候选表（provider前8位 | 来源 | 出口IP | 城市 | ISP | IPPure | 住宅 | Scamalytics | 结论）:")
+    L.append("候选表（provider前8位 | 来源 | 出口IP | 城市 | ISP | IP2Location | IPPure | 住宅 | Scamalytics | 结论）:")
     for c in res.get("candidates", []):
         info = c.get("ip_api") or {}
+        ip2 = c.get("ip2location") or {}
         ipd = c.get("ippure") or {}
         sc = c.get("scamalytics") or {}
         v = c.get("verdict", "")
@@ -886,7 +921,7 @@ def write_report(cfg, acct, res, path):
             v += " [" + "; ".join(c["level_reasons"]) + "]"
         if c.get("bind_fail"):
             v += f" [绑定失败: {c['bind_fail']}]"
-        L.append(f"- {c['provider_client_id'][:8]} | {c.get('source')} | {fmt(c.get('exit_ip'))} | {fmt(info.get('city'))} | {fmt(info.get('isp'))} | IPPure {fmt(ipd.get('fraud_score'))} | 住宅={fmt(ipd.get('is_residential'))} | Scam {fmt(sc.get('fraud_score'))} | {v}")
+        L.append(f"- {c['provider_client_id'][:8]} | {c.get('source')} | {fmt(c.get('exit_ip'))} | {fmt(info.get('city'))} | {fmt(info.get('isp'))} | IP2Location is_proxy={fmt(ip2.get('is_proxy'))} | IPPure {fmt(ipd.get('fraud_score'))} | 住宅={fmt(ipd.get('is_residential'))} | Scam {fmt(sc.get('fraud_score'))} | {v}")
     L.append("")
     if res.get("speed_tests"):
         L.append("终选者 25MB 测速:")
@@ -899,7 +934,7 @@ def write_report(cfg, acct, res, path):
         w = b["winner_summary"]
         L.append(f"结论: 找到达标{cfg['cn']}真家宽，已绑{acct['label']}。")
         L.append(f"- 出口IP: {w['exit_ip']}  城市: {w['city']}（{fmt(w.get('region'))}）  ISP: {w['isp']}")
-        L.append(f"- IPPure: {w['ippure_fraud']}（住宅={w['ippure_residential']}）  Scamalytics: {w['scamalytics_fraud']}  Ping0: {w['ping0']}")
+        L.append(f"- IP2Location.io is_proxy={fmt(w.get('ip2location_is_proxy'))}  IPPure: {w['ippure_fraud']}（住宅={w['ippure_residential']}）  Scamalytics: {w['scamalytics_fraud']}  Ping0: {w['ping0']}")
         L.append(f"- 稳定性: 绑定时 3/3 + 10 分钟后 3/3 同 IP 通过")
         L.append(f"- 25MB 测速: {fmt(w['download_mbps'])} Mbps via={fmt(w.get('speed_via'))}  延迟 {fmt(w['latency_ms'])}ms  HTTPS: {w['https']}")
         L.append(f"- 配置文件: {b['configs'].get('yaml')} / {b['configs'].get('shadowrocket')}（YAML 校验 {b['configs'].get('yaml_checks')}）  代理数: {b['proxy_count']}")
@@ -917,7 +952,8 @@ def write_report(cfg, acct, res, path):
             for c in closest:
                 L.append(f"- {c['exit_ip']} | {fmt(c.get('city'))} | {c['isp']} | IPPure {fmt(c['ippure_fraud'])} 住宅={fmt(c['ippure_residential'])} | Scam {fmt(c['scamalytics_fraud'])} | 差在: {'; '.join(c['reasons'])}")
     L.append("")
-    L.append(f"口径: 真家宽 = isResidential=true + {cfg['cn']}大运营商白名单 + IPPure<=10 + Scamalytics<=10 且非机房/无黑名单 + 3/3 同IP + 10 分钟复测 3/3；终选直连 25MB 测速选最快（20% 内选更干净）。出口测试走 Tor 链，25MB 测速直连（直连被批准门拦时退 Tor 链并标注，Tor 数值偏保守）。")
+    L.append(f"口径: 真家宽 = ip-api 非hosting/proxy + IP2Location.io is_proxy=false + isResidential=true + {cfg['cn']}大运营商白名单 + IPPure<=10 + Scamalytics<=10 且非机房/无黑名单 + 3/3 同IP + 10 分钟复测 3/3；终选直连 25MB 测速选最快（20% 内选更干净）。出口测试走 Tor 链，25MB 测速直连（直连被批准门拦时退 Tor 链并标注，Tor 数值偏保守）。")
+    L.append("IP geolocation and proxy screening powered by IP2Location.io: https://www.ip2location.io")
     with open(path, "w") as f:
         f.write("\n".join(L) + "\n")
     log("report written:", path)
