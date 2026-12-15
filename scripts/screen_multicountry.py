@@ -196,7 +196,17 @@ def create_pinned(acct, provider_id):
 
 def list_proxies(acct):
     r = api(acct, "/network/proxies", None, method="GET")
-    return r.get("clients") or r.get("proxies") or []
+    if not isinstance(r, dict) or r.get("error"):
+        raise RuntimeError(f"cannot verify UR proxy slot state: {str((r or {}).get('error') or r)[:160]}")
+    if "clients" in r:
+        proxies = r["clients"]
+    elif "proxies" in r:
+        proxies = r["proxies"]
+    else:
+        raise RuntimeError("UR proxy-list response has no clients/proxies field; refusing to assume the slot is empty")
+    if not isinstance(proxies, list):
+        raise RuntimeError("UR proxy-list response is not a list; refusing to assume the slot is empty")
+    return proxies
 
 def remove_proxy(acct, proxy_id):
     r = api(acct, "/network/remove-client", {"client_id": proxy_id})
@@ -685,6 +695,26 @@ def run_country(cc):
     log(f"=== {cfg['cn']} ({cc}) for {acct['label']}: original provider="
         f"{str(orig_winner.get('provider_client_id'))[:8]} exit={orig_winner.get('exit_ip')} ===")
     save()
+
+    # This workflow clears the account slot while testing. Only run against a
+    # dedicated empty account; never interrupt or replace an existing line.
+    try:
+        existing_proxies = list_proxies(acct)
+    except Exception as e:
+        res["fatal"] = f"slot_state_unverified: {type(e).__name__}: {str(e)[:160]}"
+        save()
+        with open(REPORT, "w") as f:
+            f.write(f"STOPPED safely: {res['fatal']}\n")
+        log("STOP: cannot verify empty UR slot; no proxies were changed")
+        return res
+    if orig_winner or existing_proxies:
+        res["fatal"] = "slot_not_empty: dedicated empty UR account required; existing line was left untouched"
+        res["existing_proxy_count"] = len(existing_proxies)
+        save()
+        with open(REPORT, "w") as f:
+            f.write(f"STOPPED safely: {res['fatal']} (proxies={len(existing_proxies)})\n")
+        log("STOP: UR slot is not empty; no proxies were changed")
+        return res
 
     providers = enum_country(acct, cfg, res)
     save()
