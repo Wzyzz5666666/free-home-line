@@ -197,7 +197,8 @@ def create_pinned(acct, provider_id):
 def list_proxies(acct):
     r = api(acct, "/network/proxies", None, method="GET")
     if not isinstance(r, dict) or r.get("error"):
-        raise RuntimeError(f"cannot verify UR proxy slot state: {str((r or {}).get('error') or r)[:160]}")
+        detail = r.get("error") if isinstance(r, dict) else r
+        raise RuntimeError(f"cannot verify UR proxy slot state: {str(detail)[:160]}")
     if "clients" in r:
         proxies = r["clients"]
     elif "proxies" in r:
